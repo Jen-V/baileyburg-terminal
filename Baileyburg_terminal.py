@@ -20,7 +20,7 @@ from textual.widgets import Header, Footer, Input, DataTable, Static, Button
 from textual import work
 
 DEFAULT_WATCHLIST = ["AAPL", "MSFT", "NVDA", "SPY", "QQQ", "BTC-USD", "^TNX"]
-CACHE_TTL_SECONDS = 180  # Cache data for 3 minutes
+CACHE_TTL_SECONDS = 180
 
 TIMEFRAMES = {
     "1D": ("1d", "5m", "%H:%M"),
@@ -128,7 +128,7 @@ class BloombergTerminal(App):
         self.watchlist = list(DEFAULT_WATCHLIST)
         self.active_ticker = "AAPL"
         self.timeframe = "6M"
-        self.bottom_mode = "NEWS"  # "NEWS" or "QR"
+        self.bottom_mode = "NEWS"
         self.cache = {}
 
     def compose(self) -> ComposeResult:
@@ -292,4 +292,6 @@ class BloombergTerminal(App):
                     rows.append((symbol, "ERR", "ERR"))
         except Exception:
             rows = [(s, "ERR", "ERR") for s in self.watchlist]
+
+        self.call_from_thread(self._update_watchlist_ui, rows)
 
