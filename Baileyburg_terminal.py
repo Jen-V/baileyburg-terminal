@@ -56,7 +56,7 @@ class BloombergTerminal(App):
         ("t", "toggle_bottom_mode", "News/QR"),
     ]
 
-        def __init__(self):
+    def __init__(self):
         super().__init__()
         self.watchlist = list(DEFAULT_WATCHLIST)
         self.active_ticker = "AAPL"
