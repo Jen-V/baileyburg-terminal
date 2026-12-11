@@ -85,7 +85,7 @@ class BloombergTerminal(App):
                         yield Button("QR Tape [T]", id="btn-mode-qr", classes="tf-btn")
                     yield Static("Loading data...", id="bottom-content")
         yield Footer()
-        def on_mount(self) -> None:
+    def on_mount(self) -> None:
         table = self.query_one("#watchlist-table", DataTable)
         table.add_columns("Ticker", "Last", "Chg %")
         self.load_watchlist()
