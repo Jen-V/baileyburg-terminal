@@ -227,7 +227,7 @@ class BloombergTerminal(App):
                 chart_r = Text("No historical price data available.")
             else:
                 closes = [float(x) for x in hist["Close"].tolist()]
-                                highs = [float(x) for x in hist["High"].tolist()]
+                highs = [float(x) for x in hist["High"].tolist()]
                 lows = [float(x) for x in hist["Low"].tolist()]
                 dates = [d.strftime(dfmt) for d in hist.index]
                 first_p, last_p = closes[0], closes[-1]
