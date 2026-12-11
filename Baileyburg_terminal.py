@@ -179,8 +179,8 @@ class BloombergTerminal(App):
         if row:
             self.active_ticker = str(row[0])
             self.load_ticker_view(self.active_ticker, self.timeframe)
-    @work(thread=True)
-        def _render_gp_chart(self, closes: list, dates: list) -> PILImage.Image:
+    
+    def _render_gp_chart(self, closes: list, dates: list) -> PILImage.Image:
         fig, ax = plt.subplots(figsize=(7.6, 2.7), dpi=110)
         fig.patch.set_facecolor("#000000")
         ax.set_facecolor("#000000")
