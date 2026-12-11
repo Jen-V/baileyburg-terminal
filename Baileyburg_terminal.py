@@ -24,7 +24,6 @@ TIMEFRAMES = {
     "1Y": ("1y", "1d", "%m/%y"),
 }
 
-
 class BloombergTerminal(App):
     CSS = """
     Screen { background: #000000; color: #ff9900; }
@@ -86,8 +85,7 @@ class BloombergTerminal(App):
                         yield Button("QR Tape [T]", id="btn-mode-qr", classes="tf-btn")
                     yield Static("Loading data...", id="bottom-content")
         yield Footer()
-
-    def on_mount(self) -> None:
+            def on_mount(self) -> None:
         table = self.query_one("#watchlist-table", DataTable)
         table.add_columns("Ticker", "Last", "Chg %")
         self.load_watchlist()
@@ -178,7 +176,6 @@ class BloombergTerminal(App):
         if row:
             self.active_ticker = str(row[0])
             self.load_ticker_view(self.active_ticker, self.timeframe)
-
     @work(thread=True)
     def load_watchlist(self) -> None:
         rows = []
@@ -208,7 +205,7 @@ class BloombergTerminal(App):
         for r in rows:
             table.add_row(*r)
 
-        @work(thread=True, exclusive=True)
+    @work(thread=True, exclusive=True)
     def load_ticker_view(self, sym: str, tf: str, force: bool = False) -> None:
         key = f"{sym}:{tf}:{self.bottom_mode}"
         now = time.time()
@@ -221,8 +218,6 @@ class BloombergTerminal(App):
         try:
             period, interval, dfmt = TIMEFRAMES[tf]
             tkr = yf.Ticker(sym)
-
-            # 1. Fetch & render the chart FIRST so the screen updates immediately
             hist = tkr.history(period=period, interval=interval)
             if hist.empty:
                 strip_m = f"[bold #ff5252]{sym}[/] — No data for {tf}"
@@ -242,11 +237,9 @@ class BloombergTerminal(App):
                     f"[#888888]{tf} Hi:[/] [#ffffff]${max(highs):,.2f}[/]  "
                     f"[#888888]Lo:[/] [#ffffff]${min(lows):,.2f}[/]"
                 )
-                # Dynamically match chart width/height to the pane & use 'braille' for a thin, sharp line
                 pane = self.query_one("#chart-pane")
                 w = max(50, pane.size.width - 4)
                 h = max(12, pane.size.height - 4)
-
                 plt.clf()
                 plt.canvas_color((0, 0, 0))
                 plt.axes_color((0, 0, 0))
@@ -261,10 +254,8 @@ class BloombergTerminal(App):
                     plt.show()
                 chart_r = Text.from_ansi(buf.getvalue())
 
-            # Push the chart to the screen right away before fetching slow news/info!
             self.call_from_thread(self._update_chart_only, strip_m, chart_r)
 
-            # 2. Fetch ONLY the active bottom tab (News OR QR Tape, never both at once)
             if self.bottom_mode == "NEWS":
                 fast = getattr(tkr, "fast_info", {}) or {}
                 mkt_cap = fast.get("market_cap")
@@ -301,13 +292,7 @@ class BloombergTerminal(App):
             self.cache[key] = (now, strip_m, chart_r, bottom_out)
             self.call_from_thread(self._update_view_ui, sym, strip_m, chart_r, bottom_out)
         except Exception as exc:
-            self.call_from_thread(
-                self._update_view_ui,
-                sym,
-                f"[bold #ff5252]{sym}[/] — Error",
-                Text(f"Error loading {sym}: {exc}"),
-                "Check ticker symbol and try again.",
-            )
+            self.call_from_thread(self._update_view_ui, sym, f"[bold #ff5252]{sym}[/] — Error", Text(f"Error loading {sym}: {exc}"), "Check ticker symbol and try again.")
 
     def _update_chart_only(self, strip_m: str, chart_r) -> None:
         self.query_one("#gp-strip", Static).update(strip_m)
@@ -323,6 +308,7 @@ class BloombergTerminal(App):
         self.query_one("#bottom-title", Static).update(title)
         self.query_one("#bottom-content", Static).update(bottom_out)
 
-
 if __name__ == "__main__":
     BloombergTerminal().run()
+    
+
