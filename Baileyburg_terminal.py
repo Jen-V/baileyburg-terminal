@@ -1,14 +1,16 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["textual", "yfinance", "plotext<6", "pandas"]
+# dependencies = ["textual", "yfinance", "pandas", "matplotlib", "textual-image"]
 # ///
 
 import io
 import time
-import contextlib
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 import yfinance as yf
-import plotext as plt
-from rich.text import Text
+from PIL import Image as PILImage
+from textual_image.widget import Image as TerminalImage
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Header, Footer, Input, DataTable, Static, Button
@@ -54,11 +56,11 @@ class BloombergTerminal(App):
         ("t", "toggle_bottom_mode", "News/QR"),
     ]
 
-    def __init__(self):
+        def __init__(self):
         super().__init__()
         self.watchlist = list(DEFAULT_WATCHLIST)
         self.active_ticker = "AAPL"
-        self.timeframe = "6M"
+        self.timeframe = "1D"
         self.bottom_mode = "NEWS"
         self.cache = {}
 
@@ -77,7 +79,7 @@ class BloombergTerminal(App):
                             cls = "tf-btn -active" if tf == self.timeframe else "tf-btn"
                             yield Button(tf, id=f"btn-{tf}", classes=cls)
                     yield Static("Loading quote...", id="gp-strip")
-                    yield Static("Loading chart...", id="chart-canvas")
+                    yield TerminalImage(id="chart-canvas")
                 with Vertical(id="bottom-pane"):
                     with Horizontal(id="bottom-bar"):
                         yield Static("SNAPSHOT & NEWS  ", id="bottom-title", classes="pane-title")
@@ -85,6 +87,7 @@ class BloombergTerminal(App):
                         yield Button("QR Tape [T]", id="btn-mode-qr", classes="tf-btn")
                     yield Static("Loading data...", id="bottom-content")
         yield Footer()
+
     def on_mount(self) -> None:
         table = self.query_one("#watchlist-table", DataTable)
         table.add_columns("Ticker", "Last", "Chg %")
@@ -177,6 +180,37 @@ class BloombergTerminal(App):
             self.active_ticker = str(row[0])
             self.load_ticker_view(self.active_ticker, self.timeframe)
     @work(thread=True)
+        def _render_gp_chart(self, closes: list, dates: list) -> PILImage.Image:
+        fig, ax = plt.subplots(figsize=(7.6, 2.7), dpi=110)
+        fig.patch.set_facecolor("#000000")
+        ax.set_facecolor("#000000")
+
+        ax.plot(range(len(closes)), closes, color="#FFFFFF", linewidth=1.6, antialiased=True)
+        ax.fill_between(range(len(closes)), closes, min(closes), color="#FFFFFF", alpha=0.07)
+
+        ax.yaxis.tick_right()
+        ax.yaxis.set_label_position("right")
+        ax.tick_params(axis="y", colors="#BBBBBB", labelsize=8, length=2)
+        ax.tick_params(axis="x", colors="#888888", labelsize=7.5, length=2)
+
+        step = max(1, len(dates) // 6)
+        ax.set_xticks(list(range(0, len(dates), step)))
+        ax.set_xticklabels(dates[::step])
+        ax.grid(True, color="#1c1c1c", linestyle=":", linewidth=0.7)
+
+        for spine in ("top", "left"):
+            ax.spines[spine].set_visible(False)
+        for spine in ("right", "bottom"):
+            ax.spines[spine].set_color("#333333")
+
+        plt.tight_layout(pad=0.35)
+        buf = io.BytesIO()
+        fig.savefig(buf, format="png", facecolor="#000000")
+        plt.close(fig)
+        buf.seek(0)
+        return PILImage.open(buf).convert("RGB")
+
+    @work(thread=True)
     def load_watchlist(self) -> None:
         rows = []
         try:
@@ -198,6 +232,7 @@ class BloombergTerminal(App):
         except Exception:
             rows = [(s, "ERR", "ERR") for s in self.watchlist]
         self.call_from_thread(self._update_watchlist_ui, rows)
+        self.prewarm_watchlist_cache()
 
     def _update_watchlist_ui(self, rows: list) -> None:
         table = self.query_one("#watchlist-table", DataTable)
@@ -205,13 +240,49 @@ class BloombergTerminal(App):
         for r in rows:
             table.add_row(*r)
 
+    @work(thread=True)
+    def prewarm_watchlist_cache(self) -> None:
+        period, interval, dfmt = TIMEFRAMES["1D"]
+        for sym in self.watchlist:
+            key = f"{sym}:1D:NEWS"
+            if key in self.cache:
+                continue
+            try:
+                tkr = yf.Ticker(sym)
+                hist = tkr.history(period=period, interval=interval)
+                if hist.empty:
+                    continue
+                closes = [float(x) for x in hist["Close"].tolist()]
+                highs = [float(x) for x in hist["High"].tolist()]
+                lows = [float(x) for x in hist["Low"].tolist()]
+                dates = [d.strftime(dfmt) for d in hist.index]
+                first_p, last_p = closes[0], closes[-1]
+                chg = last_p - first_p
+                pct = (chg / first_p * 100) if first_p else 0.0
+                ccol = "#00e676" if chg >= 0 else "#ff5252"
+                strip_m = (
+                    f"[bold #00d4ff]{sym}[/]  [bold #ffffff]${last_p:,.2f}[/]  "
+                    f"[bold {ccol}]{chg:+.2f} ({pct:+.2f}%)[/]  |  "
+                    f"[#888888]1D Hi:[/] [#ffffff]${max(highs):,.2f}[/]  "
+                    f"[#888888]Lo:[/] [#ffffff]${min(lows):,.2f}[/]"
+                )
+                chart_img = self._render_gp_chart(closes, dates)
+                news = tkr.news or []
+                n_lines = [f"[bold #ff9900]{sym} — LATEST HEADLINES[/]", "[#333333]" + ("─" * 76) + "[/]"]
+                for item in news[:5]:
+                    c = item.get("content", item)
+                    n_lines.append(f"[#ff9900]•[/] {c.get('title', 'Headline unavailable')}")
+                self.cache[key] = (time.time(), strip_m, chart_img, "\n".join(n_lines))
+            except Exception:
+                continue
+
     @work(thread=True, exclusive=True)
     def load_ticker_view(self, sym: str, tf: str, force: bool = False) -> None:
         key = f"{sym}:{tf}:{self.bottom_mode}"
         now = time.time()
         if not force and key in self.cache and now - self.cache[key][0] < CACHE_TTL_SECONDS:
-            _, strip_m, chart_r, bottom_out = self.cache[key]
-            self.call_from_thread(self._update_view_ui, sym, strip_m, chart_r, bottom_out)
+            _, strip_m, chart_img, bottom_out = self.cache[key]
+            self.call_from_thread(self._update_view_ui, sym, strip_m, chart_img, bottom_out)
             return
 
         self.call_from_thread(self._set_loading, sym, tf)
@@ -221,7 +292,7 @@ class BloombergTerminal(App):
             hist = tkr.history(period=period, interval=interval)
             if hist.empty:
                 strip_m = f"[bold #ff5252]{sym}[/] — No data for {tf}"
-                chart_r = Text("No historical price data available.")
+                chart_img = PILImage.new("RGB", (600, 200), (0, 0, 0))
             else:
                 closes = [float(x) for x in hist["Close"].tolist()]
                 highs = [float(x) for x in hist["High"].tolist()]
@@ -237,34 +308,13 @@ class BloombergTerminal(App):
                     f"[#888888]{tf} Hi:[/] [#ffffff]${max(highs):,.2f}[/]  "
                     f"[#888888]Lo:[/] [#ffffff]${min(lows):,.2f}[/]"
                 )
-                pane = self.query_one("#chart-pane")
-                w = max(50, pane.size.width - 4)
-                h = max(12, pane.size.height - 4)
-                plt.clf()
-                plt.canvas_color((0, 0, 0))
-                plt.axes_color((0, 0, 0))
-                plt.ticks_color((170, 170, 170))
-                plt.plotsize(w, h)
-                plt.plot(closes, marker="braille", color=(255, 255, 255), yside="right")
-                step = max(1, len(dates) // 6)
-                plt.xticks(list(range(0, len(dates), step)), dates[::step])
-                plt.grid(False, False)
-                buf = io.StringIO()
-                with contextlib.redirect_stdout(buf):
-                    plt.show()
-                chart_r = Text.from_ansi(buf.getvalue())
+                chart_img = self._render_gp_chart(closes, dates)
 
-            self.call_from_thread(self._update_chart_only, strip_m, chart_r)
+            self.call_from_thread(self._update_chart_only, strip_m, chart_img)
 
             if self.bottom_mode == "NEWS":
-                fast = getattr(tkr, "fast_info", {}) or {}
-                mkt_cap = fast.get("market_cap")
-                cap_s = f"${mkt_cap / 1e9:,.1f}B" if mkt_cap else "N/A"
                 news = tkr.news or []
-                n_lines = [
-                    f"[bold #ff9900]{sym}[/] | Mkt Cap: {cap_s} | Currency: {fast.get('currency', 'USD')}",
-                    "[#333333]" + ("─" * 76) + "[/]",
-                ]
+                n_lines = [f"[bold #ff9900]{sym} — LATEST HEADLINES[/]", "[#333333]" + ("─" * 76) + "[/]"]
                 for item in news[:5]:
                     c = item.get("content", item)
                     n_lines.append(f"[#ff9900]•[/] {c.get('title', 'Headline unavailable')}")
@@ -289,21 +339,27 @@ class BloombergTerminal(App):
                     q_lines.extend(reversed(t_rows))
                 bottom_out = "\n".join(q_lines)
 
-            self.cache[key] = (now, strip_m, chart_r, bottom_out)
-            self.call_from_thread(self._update_view_ui, sym, strip_m, chart_r, bottom_out)
+            self.cache[key] = (now, strip_m, chart_img, bottom_out)
+            self.call_from_thread(self._update_view_ui, sym, strip_m, chart_img, bottom_out)
         except Exception as exc:
-            self.call_from_thread(self._update_view_ui, sym, f"[bold #ff5252]{sym}[/] — Error", Text(f"Error loading {sym}: {exc}"), "Check ticker symbol and try again.")
+            self.call_from_thread(
+                self._update_view_ui,
+                sym,
+                f"[bold #ff5252]{sym}[/] — Error",
+                PILImage.new("RGB", (600, 200), (0, 0, 0)),
+                f"Error loading {sym}: {exc}",
+            )
 
-    def _update_chart_only(self, strip_m: str, chart_r) -> None:
+    def _update_chart_only(self, strip_m: str, chart_img) -> None:
         self.query_one("#gp-strip", Static).update(strip_m)
-        self.query_one("#chart-canvas", Static).update(chart_r)
+        self.query_one("#chart-canvas", TerminalImage).image = chart_img
 
     def _set_loading(self, sym: str, tf: str) -> None:
         self.query_one("#gp-strip", Static).update(f"[bold #00d4ff]{sym}[/]  [#888888]Loading {tf} market data...[/]")
 
-    def _update_view_ui(self, sym: str, strip_m: str, chart_r, bottom_out: str) -> None:
+    def _update_view_ui(self, sym: str, strip_m: str, chart_img, bottom_out: str) -> None:
         self.query_one("#gp-strip", Static).update(strip_m)
-        self.query_one("#chart-canvas", Static).update(chart_r)
+        self.query_one("#chart-canvas", TerminalImage).image = chart_img
         title = f"SNAPSHOT & NEWS — {sym}  " if self.bottom_mode == "NEWS" else f"QUOTE RECAP (QR) — {sym}  "
         self.query_one("#bottom-title", Static).update(title)
         self.query_one("#bottom-content", Static).update(bottom_out)
