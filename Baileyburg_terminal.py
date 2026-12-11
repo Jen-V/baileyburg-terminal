@@ -208,19 +208,21 @@ class BloombergTerminal(App):
         for r in rows:
             table.add_row(*r)
 
-    @work(thread=True, exclusive=True)
+        @work(thread=True, exclusive=True)
     def load_ticker_view(self, sym: str, tf: str, force: bool = False) -> None:
-        key = f"{sym}:{tf}"
+        key = f"{sym}:{tf}:{self.bottom_mode}"
         now = time.time()
         if not force and key in self.cache and now - self.cache[key][0] < CACHE_TTL_SECONDS:
-            _, strip_m, chart_r, news_m, qr_m = self.cache[key]
-            self.call_from_thread(self._update_view_ui, sym, strip_m, chart_r, news_m if self.bottom_mode == "NEWS" else qr_m)
+            _, strip_m, chart_r, bottom_out = self.cache[key]
+            self.call_from_thread(self._update_view_ui, sym, strip_m, chart_r, bottom_out)
             return
 
         self.call_from_thread(self._set_loading, sym, tf)
         try:
             period, interval, dfmt = TIMEFRAMES[tf]
             tkr = yf.Ticker(sym)
+
+            # 1. Fetch & render the chart FIRST so the screen updates immediately
             hist = tkr.history(period=period, interval=interval)
             if hist.empty:
                 strip_m = f"[bold #ff5252]{sym}[/] — No data for {tf}"
@@ -240,12 +242,17 @@ class BloombergTerminal(App):
                     f"[#888888]{tf} Hi:[/] [#ffffff]${max(highs):,.2f}[/]  "
                     f"[#888888]Lo:[/] [#ffffff]${min(lows):,.2f}[/]"
                 )
+                # Dynamically match chart width/height to the pane & use 'braille' for a thin, sharp line
+                pane = self.query_one("#chart-pane")
+                w = max(50, pane.size.width - 4)
+                h = max(12, pane.size.height - 4)
+
                 plt.clf()
                 plt.canvas_color((0, 0, 0))
                 plt.axes_color((0, 0, 0))
                 plt.ticks_color((170, 170, 170))
-                plt.plotsize(72, 16)
-                plt.plot(closes, marker="hd", color=(255, 255, 255), yside="right")
+                plt.plotsize(w, h)
+                plt.plot(closes, marker="braille", color=(255, 255, 255), yside="right")
                 step = max(1, len(dates) // 6)
                 plt.xticks(list(range(0, len(dates), step)), dates[::step])
                 plt.grid(False, False)
@@ -254,48 +261,57 @@ class BloombergTerminal(App):
                     plt.show()
                 chart_r = Text.from_ansi(buf.getvalue())
 
-            info = tkr.info or {}
-            news = tkr.news or []
-            mkt_cap = info.get("marketCap")
-            pe = info.get("trailingPE")
-            cap_s = f"${mkt_cap / 1e9:,.1f}B" if mkt_cap else "N/A"
-            pe_s = f"{pe:.2f}" if isinstance(pe, (int, float)) else "N/A"
-            n_lines = [
-                f"[bold #ff9900]{info.get('shortName', sym)} ({sym})[/] | Sector: {info.get('sector', 'N/A')} | Mkt Cap: {cap_s} | P/E: {pe_s}",
-                "[#333333]" + ("─" * 76) + "[/]",
-            ]
-            for item in news[:5]:
-                c = item.get("content", item)
-                n_lines.append(f"[#ff9900]•[/] {c.get('title', 'Headline unavailable')}")
-            news_m = "\n".join(n_lines)
+            # Push the chart to the screen right away before fetching slow news/info!
+            self.call_from_thread(self._update_chart_only, strip_m, chart_r)
 
-            intra = tkr.history(period="1d", interval="1m")
-            q_lines = [
-                f"[bold #ff9900]QR — 1-MINUTE INTRADAY TAPE ({sym})[/]   [#888888]Time       Last         Chg        Volume[/]",
-                "[#333333]" + ("─" * 76) + "[/]",
-            ]
-            if intra.empty:
-                q_lines.append("Intraday 1-minute tape unavailable for this symbol.")
+            # 2. Fetch ONLY the active bottom tab (News OR QR Tape, never both at once)
+            if self.bottom_mode == "NEWS":
+                fast = getattr(tkr, "fast_info", {}) or {}
+                mkt_cap = fast.get("market_cap")
+                cap_s = f"${mkt_cap / 1e9:,.1f}B" if mkt_cap else "N/A"
+                news = tkr.news or []
+                n_lines = [
+                    f"[bold #ff9900]{sym}[/] | Mkt Cap: {cap_s} | Currency: {fast.get('currency', 'USD')}",
+                    "[#333333]" + ("─" * 76) + "[/]",
+                ]
+                for item in news[:5]:
+                    c = item.get("content", item)
+                    n_lines.append(f"[#ff9900]•[/] {c.get('title', 'Headline unavailable')}")
+                bottom_out = "\n".join(n_lines)
             else:
-                prev_p = None
-                t_rows = []
-                for idx, row in intra.tail(14).iterrows():
-                    px, vol = float(row["Close"]), int(row["Volume"])
-                    diff = 0.0 if prev_p is None else px - prev_p
-                    col = "#ffffff" if prev_p is None or diff == 0 else ("#00e676" if diff > 0 else "#ff5252")
-                    prev_p = px
-                    t_rows.append(f"[#aaaaaa]{idx.strftime('%H:%M:%S')}[/]   [{col}]${px:>9,.2f}   {diff:+6.2f}[/]   [#00d4ff]{vol:>10,}[/]")
-                q_lines.extend(reversed(t_rows))
-            qr_m = "\n".join(q_lines)
+                intra = tkr.history(period="1d", interval="1m")
+                q_lines = [
+                    f"[bold #ff9900]QR — 1-MINUTE INTRADAY TAPE ({sym})[/]   [#888888]Time       Last         Chg        Volume[/]",
+                    "[#333333]" + ("─" * 76) + "[/]",
+                ]
+                if intra.empty:
+                    q_lines.append("Intraday 1-minute tape unavailable for this symbol.")
+                else:
+                    prev_p = None
+                    t_rows = []
+                    for idx, row in intra.tail(14).iterrows():
+                        px, vol = float(row["Close"]), int(row["Volume"])
+                        diff = 0.0 if prev_p is None else px - prev_p
+                        col = "#ffffff" if prev_p is None or diff == 0 else ("#00e676" if diff > 0 else "#ff5252")
+                        prev_p = px
+                        t_rows.append(f"[#aaaaaa]{idx.strftime('%H:%M:%S')}[/]   [{col}]${px:>9,.2f}   {diff:+6.2f}[/]   [#00d4ff]{vol:>10,}[/]")
+                    q_lines.extend(reversed(t_rows))
+                bottom_out = "\n".join(q_lines)
 
-            self.cache[key] = (now, strip_m, chart_r, news_m, qr_m)
-            bottom_out = news_m if self.bottom_mode == "NEWS" else qr_m
+            self.cache[key] = (now, strip_m, chart_r, bottom_out)
+            self.call_from_thread(self._update_view_ui, sym, strip_m, chart_r, bottom_out)
         except Exception as exc:
-            strip_m = f"[bold #ff5252]{sym}[/] — Error"
-            chart_r = Text(f"Error loading {sym}: {exc}")
-            bottom_out = "Check ticker symbol and try again."
+            self.call_from_thread(
+                self._update_view_ui,
+                sym,
+                f"[bold #ff5252]{sym}[/] — Error",
+                Text(f"Error loading {sym}: {exc}"),
+                "Check ticker symbol and try again.",
+            )
 
-        self.call_from_thread(self._update_view_ui, sym, strip_m, chart_r, bottom_out)
+    def _update_chart_only(self, strip_m: str, chart_r) -> None:
+        self.query_one("#gp-strip", Static).update(strip_m)
+        self.query_one("#chart-canvas", Static).update(chart_r)
 
     def _set_loading(self, sym: str, tf: str) -> None:
         self.query_one("#gp-strip", Static).update(f"[bold #00d4ff]{sym}[/]  [#888888]Loading {tf} market data...[/]")
