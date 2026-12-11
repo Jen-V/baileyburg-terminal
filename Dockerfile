@@ -5,7 +5,7 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 WORKDIR /app
 COPY Baileyburg_terminal.py serve.py ./
 
-RUN uv sync --script Baileyburg_terminal.py || true
+RUN uv sync --script Baileyburg_terminal.py
 
 EXPOSE 8000
 
